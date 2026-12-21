@@ -45,7 +45,6 @@ jobs:
 
       - name: Increase Gradle memory
         run: |
-          # Ensure the last generated property line is terminated before appending.
           printf '\norg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=2g\n' >> android/gradle.properties
 
       - name: Cache Gradle
@@ -67,12 +66,22 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "No keystore provided. APKs will remain unsigned." | tee -a "$GITHUB_STEP_SUMMARY"
-            SIGN_APK=false
+            echo "No release keystore provided. Using temporary test signing key." | tee -a "$GITHUB_STEP_SUMMARY"
+            keytool -genkeypair -v \
+              -keystore "$GITHUB_WORKSPACE/release.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=jsen tv,O=jsen,C=MA"
+            KEYSTORE_PASSWORD="android"
+            KEY_ALIAS="androiddebugkey"
+            KEY_PASSWORD="android"
           else
             echo "Keystore found. Signing APKs." | tee -a "$GITHUB_STEP_SUMMARY"
             echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/release.keystore"
-            SIGN_APK=true
           fi
 
           VERSION="${GITHUB_REF_NAME#v}"
@@ -81,25 +90,23 @@ jobs:
 
           for apk in *.apk; do
             case "$apk" in
-              *arm64-v8a*)   name="prysm-${VERSION}-arm64-v8a.apk" ;;
-              *armeabi-v7a*) name="prysm-${VERSION}-armeabi-v7a.apk" ;;
-              *x86_64*)      name="prysm-${VERSION}-x86_64.apk" ;;
-              *x86*)         name="prysm-${VERSION}-x86.apk" ;;
-              *universal*)   name="prysm-${VERSION}-universal.apk" ;;
-              *)             name="prysm-${VERSION}.apk" ;;
+              *arm64-v8a*)   name="jsen-tv-${VERSION}-arm64-v8a.apk" ;;
+              *armeabi-v7a*) name="jsen-tv-${VERSION}-armeabi-v7a.apk" ;;
+              *x86_64*)      name="jsen-tv-${VERSION}-x86_64.apk" ;;
+              *x86*)         name="jsen-tv-${VERSION}-x86.apk" ;;
+              *universal*)   name="jsen-tv-${VERSION}-universal.apk" ;;
+              *)             name="jsen-tv-${VERSION}.apk" ;;
             esac
 
             $ANDROID_HOME/build-tools/36.0.0/zipalign -f -p -v 4 \
               "$apk" "$GITHUB_WORKSPACE/renamed-apks/$name"
 
-            if [ "$SIGN_APK" = true ]; then
-              $ANDROID_HOME/build-tools/36.0.0/apksigner sign \
-                --ks "$GITHUB_WORKSPACE/release.keystore" \
-                --ks-key-alias "$KEY_ALIAS" \
-                --ks-pass pass:"$KEYSTORE_PASSWORD" \
-                --key-pass pass:"$KEY_PASSWORD" \
-                "$GITHUB_WORKSPACE/renamed-apks/$name"
-            fi
+            $ANDROID_HOME/build-tools/36.0.0/apksigner sign \
+              --ks "$GITHUB_WORKSPACE/release.keystore" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass pass:"$KEYSTORE_PASSWORD" \
+              --key-pass pass:"$KEY_PASSWORD" \
+              "$GITHUB_WORKSPACE/renamed-apks/$name"
           done
 
           echo "Final processed APKs:" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -107,7 +114,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: prysm-${{ github.ref_name }}
+          name: jsen-tv-${{ github.ref_name }}
           path: renamed-apks/
 
       - name: Prepare release notes
@@ -116,8 +123,6 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           NOTES="$RUNNER_TEMP/release-notes.md"
 
-          # Pull this release's section out of CHANGELOG.md (from its
-          # "## [x.y.z]" header up to the next "## [" header).
           awk -v ver="$VERSION" '
             /^## \[/ {
               if (found) exit
@@ -129,7 +134,6 @@ jobs:
             found { print }
           ' CHANGELOG.md > "$NOTES"
 
-          # Fall back to the whole changelog if the tag has no matching section.
           if ! [ -s "$NOTES" ]; then
             cp CHANGELOG.md "$NOTES"
           fi
