@@ -18,6 +18,40 @@ import {
   withVodAsChannels,
 } from "@/lib/m3u-parser";
 import { syncFavourites } from "@/lib/tv-channel";
+import { loadJsenFreeChannels, loadJsenSettings } from "@/lib/jsenFirebase";
+
+const JSEN_PLAYLIST_ID = "jsen-firebase";
+
+function buildJsenPlaylist(rawChannels: any[]): Playlist {
+  const channels: Channel[] = [];
+  const categorySet = new Set<string>();
+
+  for (const ch of rawChannels) {
+    const url =
+      (Array.isArray(ch.sdServers) && ch.sdServers[0]) ||
+      (Array.isArray(ch.hdServers) && ch.hdServers[0]) ||
+      "";
+    if (!url) continue;
+    const group = (ch.group || "عام").trim();
+    categorySet.add(group);
+    channels.push({
+      id: String(ch.id || Math.random().toString(36).slice(2, 10)),
+      name: String(ch.name || "Channel"),
+      url: String(url),
+      logo: ch.logo ? String(ch.logo) : undefined,
+      group,
+    } as Channel);
+  }
+
+  return {
+    id: JSEN_PLAYLIST_ID,
+    name: "jsen tv",
+    channels,
+    categories: Array.from(categorySet),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  } as Playlist;
+}
 
 interface PlaylistContextType {
   playlist: Playlist | null;
@@ -64,8 +98,6 @@ const IS_TV_DEVICE =
 
 export function PlaylistProvider({ children }: { children: ReactNode }) {
   const [storedPlaylist, setPlaylist] = useState<Playlist | null>(null);
-  // The TV interface has no Movies/Series screens yet, so on TV any M3U
-  // movies and episodes stay in the channel list as they always have.
   const playlist = useMemo(
     () =>
       storedPlaylist && IS_TV_DEVICE
@@ -156,6 +188,20 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
   const performAutoRefresh = useCallback(async () => {
     if (isLoadingPlaylist) return;
 
+    if (activePlaylistId === JSEN_PLAYLIST_ID) {
+      try {
+        const jsenSettings = await loadJsenSettings();
+        const jsenChannels = await loadJsenFreeChannels(jsenSettings?.catalogVersion);
+        if (jsenChannels.length > 0) {
+          setPlaylist(buildJsenPlaylist(jsenChannels));
+          lastRefreshTimeRef.current = Date.now();
+        }
+      } catch (err) {
+        console.warn("Firebase auto-refresh failed:", err);
+      }
+      return;
+    }
+
     const currentPlaylistInfo = playlists.find(
       (p) => p.id === activePlaylistId,
     );
@@ -166,8 +212,6 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
         currentPlaylistInfo.url,
         currentPlaylistInfo.name,
       );
-      // Preserve the existing playlist ID so storage overwrites in-place
-      // and channel IDs (favourites, recents) remain valid.
       newPlaylist.id = currentPlaylistInfo.id;
       await storage.savePlaylist(newPlaylist, "m3u");
       setPlaylist(newPlaylist);
@@ -262,14 +306,12 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
       setRecentChannels(savedRecent);
       setSettings(savedSettings);
 
-      if (savedActiveId) {
+      let loadedFromStorage = false;
+      if (savedActiveId && savedActiveId !== JSEN_PLAYLIST_ID) {
         const savedPlaylist = await storage.getPlaylist(savedActiveId);
         if (savedPlaylist) {
+          loadedFromStorage = true;
           setPlaylist(savedPlaylist);
-
-          // Sync favourites to the Android TV launcher home row on startup
-          // so the row is populated after a reinstall or data clear without
-          // needing to toggle a favourite first.
           if (savedFavorites.length > 0) {
             const idMap = new Map<string, Channel>();
             for (const ch of savedPlaylist.channels) idMap.set(ch.id, ch);
@@ -279,6 +321,32 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
               .map((ch) => ({ id: ch.id, name: ch.name, logo: ch.logo }));
             syncFavourites(favChannels);
           }
+        }
+      }
+
+      // جلب كتالوج jsen tv أوتوماتيكياً من Firebase عند فتح التطبيق
+      if (!loadedFromStorage) {
+        try {
+          const jsenSettings = await loadJsenSettings();
+          const jsenChannels = await loadJsenFreeChannels(
+            jsenSettings?.catalogVersion,
+          );
+          if (jsenChannels.length > 0) {
+            const jsenPlaylist = buildJsenPlaylist(jsenChannels);
+            setPlaylist(jsenPlaylist);
+            setActivePlaylistId(JSEN_PLAYLIST_ID);
+            if (savedFavorites.length > 0) {
+              const idMap = new Map<string, Channel>();
+              for (const ch of jsenPlaylist.channels) idMap.set(ch.id, ch);
+              const favChannels = savedFavorites
+                .map((id) => idMap.get(id))
+                .filter((ch): ch is Channel => ch !== undefined)
+                .map((ch) => ({ id: ch.id, name: ch.name, logo: ch.logo }));
+              syncFavourites(favChannels);
+            }
+          }
+        } catch (fbErr) {
+          console.warn("Firebase catalog load failed:", fbErr);
         }
       }
     } catch (err) {
@@ -395,7 +463,6 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
   const toggleFavorite = async (channelId: string) => {
     const newFavorites = await storage.toggleFavorite(channelId);
     setFavorites(newFavorites);
-    // Sync the updated favourites list to the Android TV launcher channel
     const favChannels = newFavorites
       .map((id) => channelIndexMap.get(id))
       .filter((ch): ch is Channel => ch !== undefined)
@@ -430,7 +497,7 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
   };
 
   const clearPlaylist = async () => {
-    if (activePlaylistId) {
+    if (activePlaylistId && activePlaylistId !== JSEN_PLAYLIST_ID) {
       await storage.deletePlaylist(activePlaylistId);
       const updatedPlaylists = await storage.getPlaylistList();
       setPlaylists(updatedPlaylists);
@@ -452,12 +519,31 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
     setFavorites([]);
     setFavoriteCategories([]);
     setRecentChannels([]);
-    // Clear the Android TV launcher home row so stale tiles don't linger
     syncFavourites([]);
     setSettings({ ...storage.DEFAULT_SETTINGS });
   };
 
   const refreshPlaylist = async () => {
+    if (activePlaylistId === JSEN_PLAYLIST_ID || !activePlaylistId) {
+      try {
+        setIsLoadingPlaylist(true);
+        setError(null);
+        const jsenSettings = await loadJsenSettings();
+        const jsenChannels = await loadJsenFreeChannels(
+          jsenSettings?.catalogVersion,
+        );
+        if (jsenChannels.length > 0) {
+          setPlaylist(buildJsenPlaylist(jsenChannels));
+          setActivePlaylistId(JSEN_PLAYLIST_ID);
+        }
+      } catch (err: any) {
+        setError(err.message || "Failed to refresh jsen tv channels");
+      } finally {
+        setIsLoadingPlaylist(false);
+      }
+      return;
+    }
+
     const currentPlaylistInfo = playlists.find(
       (p) => p.id === activePlaylistId,
     );
@@ -470,7 +556,6 @@ export function PlaylistProvider({ children }: { children: ReactNode }) {
         currentPlaylistInfo.url,
         currentPlaylistInfo.name,
       );
-      // Preserve the existing playlist ID so it overwrites in-place.
       newPlaylist.id = currentPlaylistInfo.id;
       await storage.savePlaylist(newPlaylist, "m3u");
       setPlaylist(newPlaylist);
