@@ -1,7 +1,6 @@
 import React from "react";
-import { View, StyleSheet, Image } from "react-native";
+import { View, StyleSheet, Image, Text } from "react-native";
 
-import { ThemedText } from "@/components/ThemedText";
 import { useTheme } from "@/hooks/useTheme";
 import { Spacing } from "@/constants/theme";
 
@@ -11,6 +10,8 @@ interface HeaderTitleProps {
 
 export function HeaderTitle({ title }: HeaderTitleProps) {
   const { theme } = useTheme();
+  const isBrandTitle = !title || title.toLowerCase() === "prysm";
+
   return (
     <View style={styles.container}>
       <Image
@@ -18,9 +19,14 @@ export function HeaderTitle({ title }: HeaderTitleProps) {
         style={styles.icon}
         resizeMode="contain"
       />
-      <ThemedText style={[styles.title, { color: theme.primary }]}>
-        {title}
-      </ThemedText>
+      {isBrandTitle ? (
+        <Text style={styles.title}>
+          <Text style={{ color: theme.text }}>jsen </Text>
+          <Text style={{ color: "#E50914" }}>tv</Text>
+        </Text>
+      ) : (
+        <Text style={[styles.title, { color: theme.primary }]}>{title}</Text>
+      )}
     </View>
   );
 }
@@ -38,7 +44,8 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   title: {
-    fontSize: 17,
-    fontWeight: "600",
+    fontSize: 19,
+    fontWeight: "800",
+    letterSpacing: -0.3,
   },
 });
